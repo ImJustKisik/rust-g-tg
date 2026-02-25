@@ -257,36 +257,147 @@ struct PowerShadowTopology {
     nodes: Vec<PowerShadowNode>,
 }
 
-#[derive(Debug, Deserialize)]
-struct PowerShadowStatefulRegisterPayload {
-    id: String,
-    #[serde(default)]
-    backend: String,
-    #[serde(default)]
-    nodes: Vec<PowerShadowNodeInput>,
+#[derive(Debug, Deserialize, Clone)]
+#[serde(untagged)]
+enum PowerShadowStatefulId {
+    Text(String),
+    Unsigned(u64),
+    Signed(i64),
+    Float(f64),
+}
+
+impl PowerShadowStatefulId {
+    fn into_key(self) -> String {
+        match self {
+            PowerShadowStatefulId::Text(v) => v,
+            PowerShadowStatefulId::Unsigned(v) => v.to_string(),
+            PowerShadowStatefulId::Signed(v) => v.to_string(),
+            PowerShadowStatefulId::Float(v) => {
+                if v.is_finite() {
+                    (v.trunc() as i64).to_string()
+                } else {
+                    "0".to_string()
+                }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
-struct PowerShadowStatefulSolvePayload {
-    id: String,
-    #[serde(default)]
-    backend: String,
-    #[serde(default)]
-    avail: f64,
-    #[serde(default)]
-    smes_avail: f64,
+#[serde(untagged)]
+enum PowerShadowStatefulRegisterPayloadInput {
+    Named {
+        id: PowerShadowStatefulId,
+        #[serde(default)]
+        backend: String,
+        #[serde(default)]
+        nodes: Vec<PowerShadowNodeInput>,
+    },
+    Compact((PowerShadowStatefulId, f64, String, Vec<PowerShadowNodeInput>)),
 }
 
 #[derive(Debug, Deserialize)]
-struct PowerShadowStatefulPayload {
+#[serde(untagged)]
+enum PowerShadowStatefulSolvePayloadInput {
+    Named {
+        id: PowerShadowStatefulId,
+        #[serde(default)]
+        backend: String,
+        #[serde(default)]
+        avail: f64,
+        #[serde(default)]
+        smes_avail: f64,
+    },
+    Compact((PowerShadowStatefulId, f64, f64)),
+}
+
+#[derive(Debug, Deserialize)]
+struct PowerShadowStatefulPayloadInput {
     #[serde(default)]
     reset: bool,
     #[serde(default)]
+    register: Vec<PowerShadowStatefulRegisterPayloadInput>,
+    #[serde(default)]
+    solve: Vec<PowerShadowStatefulSolvePayloadInput>,
+    #[serde(default)]
+    remove: Vec<PowerShadowStatefulId>,
+}
+
+#[derive(Debug)]
+struct PowerShadowStatefulRegisterPayload {
+    id: String,
+    backend: String,
+    nodes: Vec<PowerShadowNode>,
+}
+
+impl From<PowerShadowStatefulRegisterPayloadInput> for PowerShadowStatefulRegisterPayload {
+    fn from(value: PowerShadowStatefulRegisterPayloadInput) -> Self {
+        match value {
+            PowerShadowStatefulRegisterPayloadInput::Named { id, backend, nodes } => Self {
+                id: id.into_key(),
+                backend,
+                nodes: nodes.into_iter().map(Into::into).collect(),
+            },
+            PowerShadowStatefulRegisterPayloadInput::Compact((id, _revision, backend, nodes)) => {
+                Self {
+                    id: id.into_key(),
+                    backend,
+                    nodes: nodes.into_iter().map(Into::into).collect(),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PowerShadowStatefulSolvePayload {
+    id: String,
+    backend: String,
+    avail: f64,
+    smes_avail: f64,
+}
+
+impl From<PowerShadowStatefulSolvePayloadInput> for PowerShadowStatefulSolvePayload {
+    fn from(value: PowerShadowStatefulSolvePayloadInput) -> Self {
+        match value {
+            PowerShadowStatefulSolvePayloadInput::Named {
+                id,
+                backend,
+                avail,
+                smes_avail,
+            } => Self {
+                id: id.into_key(),
+                backend,
+                avail,
+                smes_avail,
+            },
+            PowerShadowStatefulSolvePayloadInput::Compact((id, avail, smes_avail)) => Self {
+                id: id.into_key(),
+                backend: String::new(),
+                avail,
+                smes_avail,
+            },
+        }
+    }
+}
+
+#[derive(Debug)]
+struct PowerShadowStatefulPayload {
+    reset: bool,
     register: Vec<PowerShadowStatefulRegisterPayload>,
-    #[serde(default)]
     solve: Vec<PowerShadowStatefulSolvePayload>,
-    #[serde(default)]
     remove: Vec<String>,
+}
+
+impl From<PowerShadowStatefulPayloadInput> for PowerShadowStatefulPayload {
+    fn from(value: PowerShadowStatefulPayloadInput) -> Self {
+        Self {
+            reset: value.reset,
+            register: value.register.into_iter().map(Into::into).collect(),
+            solve: value.solve.into_iter().map(Into::into).collect(),
+            remove: value.remove.into_iter().map(PowerShadowStatefulId::into_key).collect(),
+        }
+    }
 }
 
 static POWER_SHADOW_STATEFUL_TOPOLOGIES: OnceLock<Mutex<HashMap<String, PowerShadowTopology>>> =
@@ -306,12 +417,11 @@ fn solve_stateful_payload(payload: PowerShadowStatefulPayload) -> Option<Vec<Val
     }
 
     for registration in payload.register {
-        let nodes: Vec<PowerShadowNode> = registration.nodes.into_iter().map(Into::into).collect();
         topologies.insert(
             registration.id,
             PowerShadowTopology {
                 backend: registration.backend,
-                nodes,
+                nodes: registration.nodes,
             },
         );
     }
@@ -352,7 +462,8 @@ byond_fn!(fn power_shadow_solve_many(payload_json) {
 });
 
 byond_fn!(fn power_shadow_stateful_apply(payload_json) {
-    let payload: PowerShadowStatefulPayload = serde_json::from_str(&payload_json).ok()?;
+    let payload_input: PowerShadowStatefulPayloadInput = serde_json::from_str(&payload_json).ok()?;
+    let payload: PowerShadowStatefulPayload = payload_input.into();
     let out = solve_stateful_payload(payload)?;
     Some(Value::Array(out).to_string())
 });
