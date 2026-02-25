@@ -36,6 +36,8 @@ pub mod noise_gen;
 pub mod pathfinder;
 #[cfg(feature = "poissonnoise")]
 pub mod poissonnoise;
+#[cfg(feature = "json")]
+pub mod power_shadow;
 #[cfg(feature = "redis_pubsub")]
 pub mod redis_pubsub;
 #[cfg(feature = "redis_reliablequeue")]
